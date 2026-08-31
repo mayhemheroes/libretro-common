@@ -4,6 +4,6 @@ glsm/
 *.so
 *.dylib
 *.exe
-
+.mcp.json
 # built sample binaries
 samples/**/config_file_test
