@@ -1,0 +1,59 @@
+# Mayhem worker: build the mayhem/Dockerfile image for each fuzz target
+# (the Dockerfile takes a TARGET build arg and runs `make -C test/formats/$TARGET`),
+# push it to ghcr.io tagged `mayhem-<target>`, then run Mayhem over the matching
+# Mayhemfile.
+name: Mayhem
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Fuzz seconds per target'
+        type: string
+        required: false
+        default: '300'
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: xansec/libretro-common
+
+jobs:
+  mayhem:
+    name: 'fuzz ${{ matrix.target }}'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: cdfs
+            mayhemfile: mayhem/cdfs/Mayhemfile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push mayhem-${{ matrix.target }}
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: mayhem/Dockerfile
+          build-args: TARGET=${{ matrix.target }}
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:mayhem-${{ matrix.target }}
+
+      - name: Start analysis for ${{ matrix.mayhemfile }}
+        uses: ForAllSecure/mcode-action@v1
+        with:
+          mayhem-token: ${{ secrets.MAYHEM_TOKEN }}
+          args: --image ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:mayhem-${{ matrix.target }} --file ${{ matrix.mayhemfile }} --duration ${{ inputs.duration }}
