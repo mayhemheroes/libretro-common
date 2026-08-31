@@ -1,0 +1,8 @@
+project: libretro-common
+target: cdfs
+duration: 1200
+cmds:
+  - cmd: /libretro-common/test/formats/cdfs/test_cdfs /input.cue
+    filepath: /input.cue
+    env:
+      ASAN_OPTIONS: "detect_leaks=0,abort_on_error=1,symbolize=0"
