@@ -29,7 +29,7 @@
 /* Minimal portable atomic operations for SPSC patterns.
  *
  * This header consolidates the ad-hoc atomic shims previously duplicated
- * in audio/drivers/{coreaudio,coreaudio3,xaudio,opensl}.c, audio/common/
+ * in audio/drivers/{coreaudio,xaudio,opensl}.c, audio/common/
  * mmdevice_common.c and gfx/gfx_thumbnail.c.  The surface is intentionally
  * narrow: load, store, fetch_add, fetch_sub, fetch_or, fetch_and, plus
  * inc/dec convenience wrappers.  Everything is on plain machine words
@@ -57,6 +57,7 @@
  *   retro_atomic_inc / dec      - acq_rel RMW, return void
  *   retro_atomic_exchange_int   - acq_rel swap, returns old value
  *   retro_atomic_cas_int        - strong CAS, non-zero on success
+ *   retro_atomic_cas_ptr        - strong CAS on a pointer, non-zero on success
  *   retro_atomic_*_ptr          - pointer-width load/store/exchange
  *   retro_atomic_thread_fence_* - acquire / release fences
  *   (extended ops absent on the volatile fallback; gate with
@@ -125,8 +126,12 @@
  *   Use when you have a working alternative (mutex-based, locked,
  *   slock_t / scond_t, fifo_queue with a lock around it) that you
  *   would happily fall back to on a target without real atomics.
- *   This is the same shape as audio/drivers/coreaudio.c's
- *   RARCH_COREAUDIO_LEGACY split.
+ *   audio/drivers/coreaudio.c once carried this split against its
+ *   oldest toolchains and no longer needs to: every Apple toolchain
+ *   it builds on gets a real backend here (OSAtomic on the oldest),
+ *   so it uses the atomics unconditionally, as Pattern 3 does but
+ *   for correctness rather than tolerance. Reach for Pattern 1 when
+ *   a target you build for genuinely lands in the volatile fallback.
  *
  *     #include <retro_atomic.h>
  *     #if defined(RETRO_ATOMIC_LOCK_FREE)
@@ -811,6 +816,14 @@ static INLINE int retro_atomic_cas_int_impl_(retro_atomic_int_t *p, int expected
    atomic_store_explicit((p), (v), memory_order_release)
 #define retro_atomic_exchange_ptr(p, v) \
    atomic_exchange_explicit((p), (v), memory_order_acq_rel)
+static INLINE int retro_atomic_cas_ptr_impl_(retro_atomic_ptr_t *p, void *expected, void *desired)
+{
+   void *e = expected;
+   return atomic_compare_exchange_strong_explicit(p, &e, desired,
+         memory_order_acq_rel, memory_order_acquire);
+}
+#define retro_atomic_cas_ptr(p, expected, desired) \
+   retro_atomic_cas_ptr_impl_((p), (expected), (desired))
 #define retro_atomic_thread_fence_acquire() \
    atomic_thread_fence(memory_order_acquire)
 #define retro_atomic_thread_fence_release() \
@@ -838,6 +851,14 @@ static INLINE int retro_atomic_cas_int_impl_(retro_atomic_int_t *p, int expected
    ((p)->store((v), std::memory_order_release))
 #define retro_atomic_exchange_ptr(p, v) \
    ((p)->exchange((v), std::memory_order_acq_rel))
+static INLINE int retro_atomic_cas_ptr_impl_(retro_atomic_ptr_t *p, void *expected, void *desired)
+{
+   void *e = expected;
+   return (int)p->compare_exchange_strong(e, desired,
+         std::memory_order_acq_rel, std::memory_order_acquire);
+}
+#define retro_atomic_cas_ptr(p, expected, desired) \
+   retro_atomic_cas_ptr_impl_((p), (expected), (desired))
 #define retro_atomic_thread_fence_acquire() \
    std::atomic_thread_fence(std::memory_order_acquire)
 #define retro_atomic_thread_fence_release() \
@@ -865,6 +886,14 @@ static INLINE int retro_atomic_cas_int_impl_(retro_atomic_int_t *p, int expected
    __atomic_store_n((p), (v), __ATOMIC_RELEASE)
 #define retro_atomic_exchange_ptr(p, v) \
    __atomic_exchange_n((p), (v), __ATOMIC_ACQ_REL)
+static INLINE int retro_atomic_cas_ptr_impl_(retro_atomic_ptr_t *p, void *expected, void *desired)
+{
+   void *e = expected;
+   return __atomic_compare_exchange_n(p, &e, desired, 0,
+         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+#define retro_atomic_cas_ptr(p, expected, desired) \
+   retro_atomic_cas_ptr_impl_((p), (expected), (desired))
 #define retro_atomic_thread_fence_acquire() \
    __atomic_thread_fence(__ATOMIC_ACQUIRE)
 #define retro_atomic_thread_fence_release() \
@@ -892,6 +921,9 @@ static INLINE int retro_atomic_cas_int_impl_(retro_atomic_int_t *p, int expected
    ((void)InterlockedExchangePointer((void* volatile*)(p), (void*)(v)))
 #define retro_atomic_exchange_ptr(p, v) \
    InterlockedExchangePointer((void* volatile*)(p), (void*)(v))
+#define retro_atomic_cas_ptr(p, expected, desired) \
+   (InterlockedCompareExchangePointer((void* volatile*)(p), (void*)(desired), \
+         (void*)(expected)) == (void*)(expected))
 #define retro_atomic_thread_fence_acquire() MemoryBarrier()
 #define retro_atomic_thread_fence_release() MemoryBarrier()
 #define RETRO_ATOMIC_HAS_CAS 1
@@ -934,6 +966,8 @@ static INLINE void* retro_atomic_exchange_ptr_impl_(retro_atomic_ptr_t *p, void*
 }
 #define retro_atomic_exchange_ptr(p, v) \
    retro_atomic_exchange_ptr_impl_((p), (void*)(v))
+#define retro_atomic_cas_ptr(p, expected, desired) \
+   OSAtomicCompareAndSwapPtrBarrier((void*)(expected), (void*)(desired), (void* volatile*)(p))
 #define retro_atomic_thread_fence_acquire() OSMemoryBarrier()
 #define retro_atomic_thread_fence_release() OSMemoryBarrier()
 #define RETRO_ATOMIC_HAS_CAS 1
@@ -971,6 +1005,8 @@ static INLINE void* retro_atomic_exchange_ptr_impl_(retro_atomic_ptr_t *p, void*
 }
 #define retro_atomic_exchange_ptr(p, v) \
    retro_atomic_exchange_ptr_impl_((p), (void*)(v))
+#define retro_atomic_cas_ptr(p, expected, desired) \
+   __sync_bool_compare_and_swap((void* volatile*)(p), (void*)(expected), (void*)(desired))
 #define retro_atomic_thread_fence_acquire() __sync_synchronize()
 #define retro_atomic_thread_fence_release() __sync_synchronize()
 #define RETRO_ATOMIC_HAS_CAS 1

@@ -87,6 +87,9 @@
 
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
+#ifdef __MACH__
+#include <TargetConditionals.h>
+#endif
 #endif
 #ifdef __HAIKU__
 #include <kernel/image.h>
@@ -215,7 +218,7 @@
 #include "vfs_implementation_smb.h"
 #endif
 
-#if (defined(_POSIX_C_SOURCE) && (_POSIX_C_SOURCE - 0) >= 200112) || (defined(__POSIX_VISIBLE) && __POSIX_VISIBLE >= 200112) || (defined(_POSIX_VERSION) && _POSIX_VERSION >= 200112) || __USE_LARGEFILE || (defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64)
+#if (defined(_POSIX_C_SOURCE) && (_POSIX_C_SOURCE - 0) >= 200112) || (defined(__POSIX_VISIBLE) && __POSIX_VISIBLE >= 200112) || (defined(_POSIX_VERSION) && _POSIX_VERSION >= 200112) || (defined(__USE_LARGEFILE) && __USE_LARGEFILE) || (defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64)
 #ifndef HAVE_64BIT_OFFSETS
 #define HAVE_64BIT_OFFSETS
 #endif
@@ -786,7 +789,7 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
          default:
             if (!(fp = (FILE*)fopen_utf8(path, mode_str)))
             {
-#ifdef IOS
+#if TARGET_OS_IPHONE
                if (errno == EEXIST)
                {
                   retro_vfs_file_remove_impl(path);
@@ -1244,7 +1247,13 @@ int64_t retro_vfs_file_get_sparse_granularity_impl(
    if (!stream)
       return 0;
 
-#if defined(_WIN32) && !defined(_XBOX)
+/* Excludes __WINRT__ for the same reason features_cpu.c does: the probe
+ * below reaches kernel32 through GetModuleHandle, and that entry point is
+ * not in the Windows Store API partition -- dylib_proc() says as much and
+ * refuses to call it there.  A UWP build reports "unknown" and skips
+ * sparse handling, which is already the documented behaviour for any
+ * system that cannot resolve these names. */
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
    {
       /* GetFinalPathNameByHandleW and GetVolumeInformationByHandleW are
        * Vista and later. Importing them statically costs more than the
@@ -1279,7 +1288,7 @@ int64_t retro_vfs_file_get_sparse_granularity_impl(
 
       if (!resolved)
       {
-         HMODULE k32 = GetModuleHandle("kernel32.dll");
+         HMODULE k32 = GetModuleHandleA("kernel32.dll");
 
          resolved = 1;
          if (k32)
@@ -1360,7 +1369,7 @@ int64_t retro_vfs_file_get_sparse_granularity_impl(
 
       return cluster;
    }
-#elif !defined(VITA) && !defined(PSP) && !defined(PS2) && !defined(ORBIS) && !defined(GEKKO) && !defined(_3DS)
+#elif !defined(_WIN32) && !defined(VITA) && !defined(PSP) && !defined(PS2) && !defined(ORBIS) && !defined(GEKKO) && !defined(_3DS)
    {
       struct stat st;
       int         fd = stream->fd;
@@ -1423,7 +1432,17 @@ int retro_vfs_file_punch_hole_impl(libretro_vfs_implementation_file *stream,
          return -1;
       return 0;
    }
-#elif defined(__linux__) && defined(FALLOC_FL_PUNCH_HOLE)
+/* fallocate() sits behind _GNU_SOURCE in glibc (it is gated on __USE_GNU),
+ * so whether it is *declared* depends on the consumer's feature-test
+ * macros rather than on anything this file controls.  <linux/falloc.h>
+ * supplies FALLOC_FL_PUNCH_HOLE either way, so testing the flag alone
+ * leaves a consumer that does not define _GNU_SOURCE calling an
+ * undeclared function -- a warning today, an error on stricter
+ * compilers, and wrong argument passing for the off_t pair on 32-bit.
+ * Require the declaration too, and fall through to the unsupported
+ * path when it is absent. */
+#elif defined(__linux__) && defined(FALLOC_FL_PUNCH_HOLE) \
+      && (defined(_GNU_SOURCE) || defined(__USE_GNU))
    {
       int fd = stream->fd;
 
@@ -2313,7 +2332,7 @@ int retro_vfs_mkdir_impl(const char *dir)
          free(dir_w);
       }
 #endif
-#elif defined(IOS)
+#elif TARGET_OS_IPHONE
       int ret = mkdir(dir, 0755);
 #elif defined(VITA)
       int ret = sceIoMkdir(dir, 0777);
